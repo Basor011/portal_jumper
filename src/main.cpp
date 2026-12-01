@@ -19,7 +19,6 @@ static void show_status(GLFWwindow* window, const State& state, double dt);int m
 
     State state = {};
     initialize_state(state);
-    rendering_upload_room(state.room);
     double previous = glfwGetTime();
 
     while (!glfwWindowShouldClose(window)) {
@@ -39,7 +38,6 @@ static void show_status(GLFWwindow* window, const State& state, double dt);int m
 
         if (input.reload_pressed) rendering_reload();
         update(state, input, (float)dt);
-        if (input.restart_pressed) rendering_upload_room(state.room);
         rendering_draw(state, width, height);
         if (input.save_pressed) rendering_save_png(RG_OUTPUT_DIR "/rezultat.png");
         show_status(window, state, dt);
@@ -96,7 +94,8 @@ static void show_status(GLFWwindow* window, const State& state, double dt) {
     char title[160];
     const char* status = "WASD/strelice, R reset";
     if (state.outcome == LOST) status = "KRAJ IGRE! R za novu igru";
-    snprintf(title, sizeof(title), "Poeni %d - %.0f FPS - %s", state.score, fps, status);
+    snprintf(title, sizeof(title), "Seed %u - Poeni %d - %.0f FPS - %s",
+          state.seed, state.score, fps, status);
     glfwSetWindowTitle(window, title);
     previous_score = state.score;
     previous_outcome = state.outcome;

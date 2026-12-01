@@ -19,6 +19,7 @@ const int hitbox_offset_y = (player_height - hitbox_height) / 2;
 
 const int max_food = 32;
 const int max_enemies = 8;
+const int max_portals=3;
 
 
 
@@ -40,6 +41,11 @@ struct Camera {
 struct Food {
     float x, y;
     bool active;
+};
+
+struct Portal {
+    float x,y;
+    unsigned int destination; //seed
 };
 
 struct Enemy {
@@ -68,6 +74,11 @@ struct State {
     int enemy_count;
     int score;
     Outcome outcome;
+    unsigned int seed;
+    float time;
+    Portal portals[max_portals];
+    int portal_count;
+    unsigned int room_version;
 };
 
 

@@ -10,6 +10,7 @@ static GLuint quad_vao = 0, quad_vbo = 0, quad_ebo = 0;
 static GLuint background_program = 0, sprite_program = 0, effect_program = 0;
 static GLuint scene_texture = 0, scene_framebuffer = 0;
 static int viewport_x = 0, viewport_y = 0, viewport_size = view_size;
+static GLuint portal_program = 0;
 
 struct Textures {
     GLuint character, food, enemy;
@@ -46,6 +47,7 @@ static GLuint compile_shader(GLenum type, const char* filename) {
         glDeleteShader(shader);
         return 0;
     }
+
     return shader;
 }
 
@@ -227,7 +229,8 @@ static bool compile_shaders() {
     background_program = make_program("background.frag");
     sprite_program = make_program("sprite.vert", "sprite.frag");
     effect_program = make_program("effect.frag");
-    return background_program && sprite_program && effect_program;
+    portal_program = make_program("sprite.vert", "portal.frag");
+    return background_program && sprite_program && effect_program && portal_program;
 }
 
 static GLuint make_scene_texture() {
@@ -340,6 +343,20 @@ static void draw_character(const State& state) {
                  (float)player_width, (float)player_height, atlas_frame, true}, state);
 }
 
+static void draw_portals(const State& state) {
+    glUseProgram(portal_program);
+    glUniform2f(glGetUniformLocation(portal_program, "uCamera"), state.camera.x, state.camera.y);
+    glUniform2f(glGetUniformLocation(portal_program, "uSize"), (float)cell_size, (float)cell_size);
+    glUniform1f(glGetUniformLocation(portal_program, "uTime"), state.time);
+    glUniform3f(glGetUniformLocation(portal_program, "uColor"), 0.70f, 0.35f, 1.0f);
+    glBindVertexArray(quad_vao);
+    for (int i = 0; i < state.portal_count; i++) {
+        glUniform2f(glGetUniformLocation(portal_program, "uWorld"),
+                    state.portals[i].x, state.portals[i].y);
+        glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, 0);
+    }
+}
+
 static void set_effect_uniforms(const State& state) {
     float player_x = state.player_x + player_width / 2.0f - state.camera.x;
     float player_y = state.player_y + player_height / 2.0f - state.camera.y;
@@ -380,10 +397,16 @@ static void show_scene(const State& state, int width, int height) {
 }
 
 void rendering_draw(const State& state, int width, int height) {
+    static unsigned int uploaded_room_version = 0xffffffffu;
+    if (state.room_version != uploaded_room_version) {
+        rendering_upload_room(state.room);
+        uploaded_room_version = state.room_version;
+    }
     begin_scene_pass();
     draw_background(state);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    draw_portals(state);
     draw_food(state);
     draw_enemies(state);
     draw_character(state);
@@ -398,6 +421,11 @@ void rendering_reload() {
         glDeleteProgram(sprite_program);
         sprite_program = replacement;
     }
+    GLuint portal_replacement = make_program("sprite.vert", "portal.frag");
+    if (portal_replacement) {
+        glDeleteProgram(portal_program);
+        portal_program = portal_replacement;
+    }
     reload_program(effect_program, "effect.frag");
 }
 
@@ -408,6 +436,7 @@ void rendering_cleanup() {
     cleanup_textures(textures);
     glDeleteProgram(effect_program);
     glDeleteProgram(sprite_program);
+    glDeleteProgram(portal_program);
     glDeleteProgram(background_program);
     cleanup_quad();
 }
