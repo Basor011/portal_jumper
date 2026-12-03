@@ -38,6 +38,9 @@ static int random_int(Rng& rng, int low, int high) {      // inclusive range
 static float random_float(Rng& rng) {                      // 0.0 up to (not including) 1.0
     return (next_random(rng) & 0xFFFFFF) / 16777216.0f;
 }
+static float random_float(Rng& rng, float low, float high) {
+    return low + (high - low) * random_float(rng);
+}
 
 
 static void add_food(State& state, int cell_x, int cell_y) {
@@ -246,12 +249,47 @@ static void populate_room(State& state, unsigned int seed) {
         }
 }
 
+static void randomize_particles(State& state, unsigned int seed) {
+    Rng rng = make_rng(seed * 104729u + 31u);   // separate stream, rooms stay unchanged
+    ParticleStyle& style = state.particle_style;
+    for (int i = 0; i < 3; i++) style.color[i] = random_float(rng, 0.6f, 1.0f);
+    style.wind_x = random_float(rng, -0.06f, 0.06f);
+    style.count = random_int(rng, 100, max_particles);
+    for (int i = 0; i < max_particles; i++) {
+        Particle& particle = state.particles[i];
+        particle.x = random_float(rng);
+        particle.y = random_float(rng);
+        particle.size = random_float(rng, 2.0f, 5.0f);
+        particle.fall_speed = random_float(rng, 0.04f, 0.10f);
+    }
+}
+
+static void update_particles(State& state, float dt) {
+    for (int i = 0; i < state.particle_style.count; i++) {
+        Particle& particle = state.particles[i];
+        particle.x += state.particle_style.wind_x * dt;
+        particle.y -= particle.fall_speed * dt;
+        particle.x -= floorf(particle.x);   // wrap to 0..1
+        particle.y -= floorf(particle.y);
+    }
+}
+
+static void randomize_palette(State& state, unsigned int seed) {
+    Rng rng = make_rng(seed * 15485863u + 17u);   // separate stream again
+    for (int i = 0; i < 3; i++) {
+        state.palette.floor_color[i] = random_float(rng, 0.05f, 0.30f);   // dark floor
+        state.palette.wall_color[i] = random_float(rng, 0.25f, 0.65f);    // lighter walls
+    }
+}
+
 static void load_room(State& state, unsigned int seed) {
     state.seed = generate_room(state.room, seed);
     state.food_count = 0;
     state.portal_count = 0;
     state.enemy_count = 0;                 // enemies stay switched off
     populate_room(state, state.seed);
+    randomize_particles(state, state.seed);
+    randomize_palette(state, state.seed);
     state.room_version++;
     update_camera(state);
 }
@@ -346,6 +384,7 @@ static bool check_portals(State& state) {
         if (distance_squared(player_x, player_y, portal_x, portal_y) < trigger_radius * trigger_radius) {
             unsigned int destination = state.portals[i].destination;
             load_room(state, destination);
+            state.transition_time = transition_duration;
             return true;
         }
     }
@@ -414,6 +453,9 @@ void update(State& state, const Input& input, float dt) {
     state.time += dt;
     state.pickup_time -= dt;
     if (state.pickup_time < 0.0f) state.pickup_time = 0.0f;
+    update_particles(state, dt);
+    state.transition_time -= dt;
+    if (state.transition_time < 0.0f) state.transition_time = 0.0f;
     if (state.outcome != PLAYING) return;
 
     const float max_step = 1.0f / 120.0f;

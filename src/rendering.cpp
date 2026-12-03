@@ -11,6 +11,9 @@ static GLuint background_program = 0, sprite_program = 0, effect_program = 0;
 static GLuint scene_texture = 0, scene_framebuffer = 0;
 static int viewport_x = 0, viewport_y = 0, viewport_size = view_size;
 static GLuint portal_program = 0;
+static GLuint particle_program = 0;
+static GLuint particle_vao = 0, particle_vbo = 0;
+static GLuint old_scene_texture = 0;
 
 struct Textures {
     GLuint character, food, enemy;
@@ -79,8 +82,8 @@ static GLuint make_program(const char* fragment_file) {
     return make_program("fullscreen.vert", fragment_file);
 }
 
-static void reload_program(GLuint& program, const char* fragment_file) {
-    GLuint replacement = make_program(fragment_file);
+static void reload_program(GLuint& program, const char* vertex_file, const char* fragment_file) {
+    GLuint replacement = make_program(vertex_file, fragment_file);
     if (replacement) {
         glDeleteProgram(program);
         program = replacement;
@@ -107,6 +110,18 @@ static void init_quad() {
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)0);
     glEnableVertexAttribArray(0);
     glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)(2 * sizeof(float)));
+    glEnableVertexAttribArray(1);
+}
+
+static void init_particles() {
+    glGenVertexArrays(1, &particle_vao);
+    glGenBuffers(1, &particle_vbo);
+    glBindVertexArray(particle_vao);
+    glBindBuffer(GL_ARRAY_BUFFER, particle_vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(Particle) * max_particles, NULL, GL_DYNAMIC_DRAW);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(Particle), (void*)offsetof(Particle, x));
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(1, 1, GL_FLOAT, GL_FALSE, sizeof(Particle), (void*)offsetof(Particle, size));
     glEnableVertexAttribArray(1);
 }
 
@@ -230,7 +245,8 @@ static bool compile_shaders() {
     sprite_program = make_program("sprite.vert", "sprite.frag");
     effect_program = make_program("effect.frag");
     portal_program = make_program("sprite.vert", "portal.frag");
-    return background_program && sprite_program && effect_program && portal_program;
+    particle_program = make_program("particle.vert", "particle.frag");
+    return background_program && sprite_program && effect_program && portal_program && particle_program;
 }
 
 static GLuint make_scene_texture() {
@@ -248,8 +264,11 @@ static GLuint make_scene_texture() {
 
 static bool load_resources() {
     init_quad();
+    init_particles();
+    glEnable(GL_PROGRAM_POINT_SIZE);
     if (!load_textures(textures)) return false;
     scene_texture = make_scene_texture();
+    old_scene_texture = make_scene_texture();
     glGenFramebuffers(1, &scene_framebuffer);
     glBindFramebuffer(GL_FRAMEBUFFER, scene_framebuffer);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
@@ -296,6 +315,8 @@ static void draw_background(const State& state) {
     glUniform1i(glGetUniformLocation(background_program, "uRoom"), 1);   // texture unit 1
     glUniform2i(glGetUniformLocation(background_program, "uRoomSize"),
                 room_texture_width, room_texture_height);
+    glUniform3fv(glGetUniformLocation(background_program, "uFloorColor"), 1, state.palette.floor_color);
+    glUniform3fv(glGetUniformLocation(background_program, "uWallColor"), 1, state.palette.wall_color);
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, room_texture);
     glBindVertexArray(quad_vao);
@@ -356,6 +377,17 @@ static void draw_portals(const State& state) {
         glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, 0);
     }
 }
+static void draw_particles(const State& state) {
+    const ParticleStyle& style = state.particle_style;
+    glUseProgram(particle_program);
+    glUniform2f(glGetUniformLocation(particle_program, "uCamera"),
+                state.camera.x / view_size, state.camera.y / view_size);
+    glUniform3fv(glGetUniformLocation(particle_program, "uColor"), 1, style.color);
+    glBindVertexArray(particle_vao);
+    glBindBuffer(GL_ARRAY_BUFFER, particle_vbo);
+    glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(Particle) * style.count, state.particles);
+    glDrawArrays(GL_POINTS, 0, style.count);
+}
 
 static void set_effect_uniforms(const State& state) {
     float player_x = state.player_x + player_width / 2.0f - state.camera.x;
@@ -366,15 +398,17 @@ static void set_effect_uniforms(const State& state) {
                 player_x / view_size, 1.0f - player_y / view_size);
     glUniform1f(glGetUniformLocation(effect_program, "uPickupGlow"),
                 state.pickup_time / pickup_duration);
-
+  /*
     int closest = find_closest_food(state);
     glUniform1i(glGetUniformLocation(effect_program, "uHasFood"), closest != -1);
     if (closest == -1) return;
+
 
     float food_x = state.food[closest].x + object_size / 2.0f - state.camera.x;
     float food_y = state.food[closest].y + object_size / 2.0f - state.camera.y;
     glUniform2f(glGetUniformLocation(effect_program, "uFoodPosition"),
                 food_x / view_size, 1.0f - food_y / view_size);
+    */
 }
 
 static void show_scene(const State& state, int width, int height) {
@@ -390,15 +424,27 @@ static void show_scene(const State& state, int width, int height) {
     set_effect_uniforms(state);
     glUniform1i(glGetUniformLocation(effect_program, "uOutcome"), state.outcome);
     glUniform1i(glGetUniformLocation(effect_program, "uImage"), 0);
+    glUniform1i(glGetUniformLocation(effect_program, "uOldImage"), 1);
+    glUniform1f(glGetUniformLocation(effect_program, "uTransition"),
+                1.0f - state.transition_time / transition_duration);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, old_scene_texture);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, scene_texture);
     glBindVertexArray(quad_vao);
     glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, 0);
 }
+static void remember_old_scene() {
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, scene_framebuffer);
+    glBindTexture(GL_TEXTURE_2D, old_scene_texture);
+    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, view_size, view_size);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+}
 
 void rendering_draw(const State& state, int width, int height) {
     static unsigned int uploaded_room_version = 0xffffffffu;
     if (state.room_version != uploaded_room_version) {
+        remember_old_scene();
         rendering_upload_room(state.room);
         uploaded_room_version = state.room_version;
     }
@@ -410,23 +456,17 @@ void rendering_draw(const State& state, int width, int height) {
     draw_food(state);
     draw_enemies(state);
     draw_character(state);
+    draw_particles(state);
     glDisable(GL_BLEND);
     show_scene(state, width, height);
 }
 
 void rendering_reload() {
-    reload_program(background_program, "background.frag");
-    GLuint replacement = make_program("sprite.vert", "sprite.frag");
-    if (replacement) {
-        glDeleteProgram(sprite_program);
-        sprite_program = replacement;
-    }
-    GLuint portal_replacement = make_program("sprite.vert", "portal.frag");
-    if (portal_replacement) {
-        glDeleteProgram(portal_program);
-        portal_program = portal_replacement;
-    }
-    reload_program(effect_program, "effect.frag");
+    reload_program(background_program, "fullscreen.vert", "background.frag");
+    reload_program(sprite_program, "sprite.vert", "sprite.frag");
+    reload_program(portal_program, "sprite.vert", "portal.frag");
+    reload_program(effect_program, "fullscreen.vert", "effect.frag");
+    reload_program(particle_program, "particle.vert", "particle.frag");
 }
 
 void rendering_cleanup() {
@@ -437,6 +477,10 @@ void rendering_cleanup() {
     glDeleteProgram(effect_program);
     glDeleteProgram(sprite_program);
     glDeleteProgram(portal_program);
+    glDeleteBuffers(1, &particle_vbo);
+    glDeleteVertexArrays(1, &particle_vao);
+    glDeleteProgram(particle_program);
+    glDeleteTextures(1, &old_scene_texture);
     glDeleteProgram(background_program);
     cleanup_quad();
 }

@@ -8,6 +8,22 @@ uniform bool uHasFood;
 uniform vec2 uPlayerPosition;
 uniform vec2 uFoodPosition;
 uniform float uPickupGlow;
+uniform sampler2D uOldImage;
+uniform float uTransition;   // 0 = just teleported, 1 = finished
+
+
+vec4 transition_color() {
+    vec2 offset = vUV - uPlayerPosition;
+    float star = 0.75 + 0.25 * cos(8.0 * atan(offset.y, offset.x));   // 8 points
+    float reach = uTransition * 3.0 * star;                           // star radius
+    float inside = 1.0 - smoothstep(reach - 0.03, reach, length(offset));
+
+    vec4 color = mix(texture(uOldImage, vUV), texture(uImage, vUV), inside);
+    color.rgb += vec3(1.0, 0.8, 1.0) * inside * (1.0 - inside) * 2.0;   // glowing edge
+    return color;
+}
+
+
 
 vec3 color_left_of_closest_food(vec3 color) {
     if (!uHasFood) return color;
@@ -32,7 +48,7 @@ vec3 pickup_glow(vec3 color) {
 }
 
 void main() {
-    vec4 color = texture(uImage, vUV);
+    vec4 color = transition_color();
     float distance_to_center = 1.3 * length(vUV - vec2(0.5));
     float shade = 1.0 - 0.3 * smoothstep(0.25, 0.72, distance_to_center);
     vec3 rgb = color.rgb * shade;

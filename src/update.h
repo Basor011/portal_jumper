@@ -20,6 +20,8 @@ const int hitbox_offset_y = (player_height - hitbox_height) / 2;
 const int max_food = 32;
 const int max_enemies = 8;
 const int max_portals=3;
+const int max_particles=400;
+const float transition_duration = 0.9f;
 
 
 
@@ -55,9 +57,24 @@ struct Enemy {
     int direction;
 };
 
+struct Particle {
+    float x, y, size, fall_speed;   // x, y in 0..1, y points up
+};
+
+struct ParticleStyle {
+    float color[3];
+    float wind_x;
+    int count;
+};
+
 struct Room {
     int width,height;
     unsigned char cells[max_room*max_room];
+};
+
+struct Palette {
+    float floor_color[3];
+    float wall_color[3];
 };
 
 struct State {
@@ -79,6 +96,10 @@ struct State {
     Portal portals[max_portals];
     int portal_count;
     unsigned int room_version;
+    ParticleStyle particle_style;
+    Particle particles[max_particles];
+    Palette palette;
+    float transition_time;
 };
 
 
