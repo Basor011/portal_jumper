@@ -5,9 +5,11 @@
 #include <GLFW/glfw3.h>
 #include <cstdio>
 
-static GLFWwindow* open_window(int width = 768, int height = 768);
+static GLFWwindow* open_window();
 static Input read_input(GLFWwindow* window);
-static void show_status(GLFWwindow* window, const State& state, double dt);int main() {
+static void show_status(GLFWwindow* window, const State& state, double dt);
+
+int main() {
     GLFWwindow* window = open_window();
     if (!window) return 1;
     if (!rendering_init()) {
@@ -50,62 +52,55 @@ static void show_status(GLFWwindow* window, const State& state, double dt);int m
     return 0;
 }
 
+static bool held(GLFWwindow* window, int key) {
+    return glfwGetKey(window, key) == GLFW_PRESS;
+}
+
+// True only on the frame the key goes down; was_down remembers the previous frame.
+static bool pressed_once(GLFWwindow* window, int key, bool& was_down) {
+    bool down = held(window, key);
+    bool pressed = down && !was_down;
+    was_down = down;
+    return pressed;
+}
+
 static Input read_input(GLFWwindow* window) {
     Input input = {};
-    input.up = glfwGetKey(window, GLFW_KEY_UP) == GLFW_PRESS
-            || glfwGetKey(window, GLFW_KEY_W) == GLFW_PRESS;
-    input.down = glfwGetKey(window, GLFW_KEY_DOWN) == GLFW_PRESS
-              || glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS;
-    input.left = glfwGetKey(window, GLFW_KEY_LEFT) == GLFW_PRESS
-              || glfwGetKey(window, GLFW_KEY_A) == GLFW_PRESS;
-    input.right = glfwGetKey(window, GLFW_KEY_RIGHT) == GLFW_PRESS
-               || glfwGetKey(window, GLFW_KEY_D) == GLFW_PRESS;
+    input.up = held(window, GLFW_KEY_UP) || held(window, GLFW_KEY_W);
+    input.down = held(window, GLFW_KEY_DOWN) || held(window, GLFW_KEY_S);
+    input.left = held(window, GLFW_KEY_LEFT) || held(window, GLFW_KEY_A);
+    input.right = held(window, GLFW_KEY_RIGHT) || held(window, GLFW_KEY_D);
 
-    static bool previous_restart = false, previous_reload = false, previous_save = false;
-    bool restart = glfwGetKey(window, GLFW_KEY_R) == GLFW_PRESS;
-    bool reload = glfwGetKey(window, GLFW_KEY_F5) == GLFW_PRESS;
-    bool save = glfwGetKey(window, GLFW_KEY_P) == GLFW_PRESS;
-    input.restart_pressed = restart && !previous_restart;
-    input.reload_pressed = reload && !previous_reload;
-    input.save_pressed = save && !previous_save;
-    previous_restart = restart;
-    previous_reload = reload;
-    previous_save = save;
-    if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS)
-        glfwSetWindowShouldClose(window, true);
+    static bool restart_down = false, reload_down = false, save_down = false;
+    input.restart_pressed = pressed_once(window, GLFW_KEY_R, restart_down);
+    input.reload_pressed = pressed_once(window, GLFW_KEY_F5, reload_down);
+    input.save_pressed = pressed_once(window, GLFW_KEY_P, save_down);
+
+    if (held(window, GLFW_KEY_ESCAPE)) glfwSetWindowShouldClose(window, true);
     return input;
 }
 
+// Refreshes the window title twice a second.
 static void show_status(GLFWwindow* window, const State& state, double dt) {
     static double elapsed = 0;
     static int frames = 0;
-    static float fps = 0;
-    static int previous_score = -1;
-    static Outcome previous_outcome = PLAYING;
     elapsed += dt;
     frames++;
-    bool refresh = elapsed >= 0.5;
-    if (refresh) {
-        fps = (float)(frames / elapsed);
-        elapsed = 0;
-        frames = 0;
-    }
-    if (!refresh && state.score == previous_score && state.outcome == previous_outcome) return;
+    if (elapsed < 0.5) return;
+
     char title[160];
-    const char* status = "WASD/strelice, R reset";
-    if (state.outcome == LOST) status = "KRAJ IGRE! R za novu igru";
-    snprintf(title, sizeof(title), "Seed %u - Poeni %d - %.0f FPS - %s",
-          state.seed, state.score, fps, status);
+    snprintf(title, sizeof(title), "Seed %u - Poeni %d - %.0f FPS - WASD/strelice, R reset",
+             state.seed, state.score, frames / elapsed);
     glfwSetWindowTitle(window, title);
-    previous_score = state.score;
-    previous_outcome = state.outcome;
+    elapsed = 0;
+    frames = 0;
 }
 
 static void on_error(int code, const char* message) {
     printf("GLFW %d: %s\n", code, message);
 }
 
-static GLFWwindow* open_window(int width, int height) {
+static GLFWwindow* open_window() {
     glfwSetErrorCallback(on_error);
     if (!glfwInit()) return NULL;
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
@@ -114,7 +109,7 @@ static GLFWwindow* open_window(int width, int height) {
 #ifdef __APPLE__
     glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, true);
 #endif
-    GLFWwindow* window = glfwCreateWindow(width, height, "Portal jumper", NULL, NULL);
+    GLFWwindow* window = glfwCreateWindow(768, 768, "Portal jumper", NULL, NULL);
     if (!window) {
         glfwTerminate();
         return NULL;

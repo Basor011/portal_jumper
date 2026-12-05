@@ -2,55 +2,55 @@
 #include <glad/gl.h>
 #include <stb_image.h>
 #include <stb_image_write.h>
+#include <cstddef>
 #include <cstdio>
-#include <cstdlib>
 #include <cmath>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
 
 static GLuint quad_vao = 0, quad_vbo = 0, quad_ebo = 0;
-static GLuint background_program = 0, sprite_program = 0, effect_program = 0;
-static GLuint scene_texture = 0, scene_framebuffer = 0;
-static int viewport_x = 0, viewport_y = 0, viewport_size = view_size;
-static GLuint portal_program = 0;
-static GLuint particle_program = 0;
 static GLuint particle_vao = 0, particle_vbo = 0;
-static GLuint old_scene_texture = 0;
+static GLuint background_program = 0, sprite_program = 0, effect_program = 0;
+static GLuint portal_program = 0, particle_program = 0, popup_program = 0;
+static GLuint scene_texture = 0, old_scene_texture = 0, scene_framebuffer = 0;
+static GLuint room_texture = 0;
+static int viewport_x = 0, viewport_y = 0, viewport_size = view_size;
 
 struct Textures {
-    GLuint character, food, enemy;
+    GLuint character, food;
+};
+static Textures textures = {};
+
+struct SpriteDraw {
+    GLuint texture;
+    float x, y, width, height;
+    int frame;
+    bool atlas;
 };
 
-static Textures textures = {};
-static GLuint room_texture = 0;
-static int room_texture_width = 0, room_texture_height = 0;
-
 static GLuint compile_shader(GLenum type, const char* filename) {
-    char path[1024];
-    snprintf(path, sizeof(path), "%s/%s", RG_SHADER_DIR, filename);
-    FILE* file = fopen(path, "rb");
-    if (!file) { printf("Ne mogu da otvorim shader: %s\n", path); return 0; }
-    fseek(file, 0, SEEK_END);
-    long length = ftell(file);
-    rewind(file);
-    if (length < 0) { fclose(file); return 0; }
-    char* source = (char*)malloc((size_t)length + 1);
-    if (!source) { fclose(file); return 0; }
-    size_t count = fread(source, 1, (size_t)length, file);
-    fclose(file);
-    source[count] = 0;
+    std::string path = std::string(RG_SHADER_DIR) + "/" + filename;
+    std::ifstream file(path.c_str(), std::ios::binary);
+    if (!file) { printf("Ne mogu da otvorim shader: %s\n", path.c_str()); return 0; }
+    std::stringstream buffer;
+    buffer << file.rdbuf();
+    std::string text = buffer.str();
+    const char* source = text.c_str();
+
     GLuint shader = glCreateShader(type);
     glShaderSource(shader, 1, &source, NULL);
     glCompileShader(shader);
-    free(source);
     GLint ok = 0;
     glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
     if (!ok) {
         char log[4096];
         glGetShaderInfoLog(shader, sizeof(log), NULL, log);
-        printf("%s\n%s\n", path, log);
+        printf("%s\n%s\n", path.c_str(), log);
         glDeleteShader(shader);
         return 0;
     }
-
     return shader;
 }
 
@@ -78,16 +78,23 @@ static GLuint make_program(const char* vertex_file, const char* fragment_file) {
     return program;
 }
 
-static GLuint make_program(const char* fragment_file) {
-    return make_program("fullscreen.vert", fragment_file);
-}
-
 static void reload_program(GLuint& program, const char* vertex_file, const char* fragment_file) {
     GLuint replacement = make_program(vertex_file, fragment_file);
     if (replacement) {
         glDeleteProgram(program);
         program = replacement;
     }
+}
+
+static bool compile_shaders() {
+    background_program = make_program("fullscreen.vert", "background.frag");
+    sprite_program = make_program("sprite.vert", "sprite.frag");
+    effect_program = make_program("fullscreen.vert", "effect.frag");
+    portal_program = make_program("sprite.vert", "portal.frag");
+    particle_program = make_program("particle.vert", "particle.frag");
+    popup_program = make_program("sprite.vert", "popup.frag");
+    return background_program && sprite_program && effect_program && portal_program
+        && particle_program && popup_program;
 }
 
 static void init_quad() {
@@ -125,21 +132,19 @@ static void init_particles() {
     glEnableVertexAttribArray(1);
 }
 
-static void cleanup_quad() {
-    glDeleteBuffers(1, &quad_ebo);
-    glDeleteBuffers(1, &quad_vbo);
-    glDeleteVertexArrays(1, &quad_vao);
-}
-
-
-static GLuint make_texture(int width, int height, unsigned char* pixels) {
-    GLuint texture = 0;
-    glGenTextures(1, &texture);
-    glBindTexture(GL_TEXTURE_2D, texture);
+static void set_nearest_clamp() {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+}
+
+// pixels may be NULL for an empty texture (the scene textures).
+static GLuint make_texture(int width, int height, const unsigned char* pixels) {
+    GLuint texture = 0;
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    set_nearest_clamp();
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0,
                  GL_RGBA, GL_UNSIGNED_BYTE, pixels);
@@ -173,37 +178,7 @@ static void make_food_pixels(unsigned char* pixels) {
         }
 }
 
-static void make_enemy_pixels(unsigned char* pixels) {
-    for (int y = 0; y < 32; ++y)
-        for (int x = 0; x < 32; ++x) {
-            int i = (y * 32 + x) * 4;
-            float dx = x - 15.5f;
-            float dy = y - 15.5f;
-            float angle = atan2f(dy, dx);
-            float radius = 10.0f + 3.5f * cosf(8.0f * angle);
-            float distance = sqrtf(dx * dx + dy * dy);
-            bool body = distance < radius;
-            bool left_eye = x >= 10 && x <= 12;
-            bool right_eye = x >= 19 && x <= 21;
-            bool eye = (left_eye || right_eye) && y >= 12 && y <= 15;
-            unsigned char green = 0;
-            if (body) {
-                float shade = 1.0f - distance / 14.0f;
-                green = (unsigned char)(42.0f + 45.0f * shade);
-            }
-            pixels[i] = body ? 205 : 0;
-            pixels[i + 1] = green;
-            pixels[i + 2] = body ? 76 : 0;
-            pixels[i + 3] = body ? 255 : 0;
-            if (body && eye) {
-                pixels[i] = 250;
-                pixels[i + 1] = 245;
-                pixels[i + 2] = 225;
-            }
-        }
-}
-
-static bool load_textures(Textures& textures) {
+static bool load_textures() {
     const char* path = RG_ASSET_DIR "/character.png";
     int width, height, channels;
     unsigned char* pixels = stbi_load(path, &width, &height, &channels, 4);
@@ -222,53 +197,16 @@ static bool load_textures(Textures& textures) {
     unsigned char generated[32 * 32 * 4];
     make_food_pixels(generated);
     textures.food = make_texture(32, 32, generated);
-    make_enemy_pixels(generated);
-    textures.enemy = make_texture(32, 32, generated);
-    return textures.character && textures.food && textures.enemy;
-}
-
-static void cleanup_textures(Textures& textures) {
-    glDeleteTextures(1, &textures.enemy);
-    glDeleteTextures(1, &textures.food);
-    glDeleteTextures(1, &textures.character);
-}
-
-struct SpriteDraw {
-    GLuint texture;
-    float x, y, width, height;
-    int frame;
-    bool atlas;
-};
-
-static bool compile_shaders() {
-    background_program = make_program("background.frag");
-    sprite_program = make_program("sprite.vert", "sprite.frag");
-    effect_program = make_program("effect.frag");
-    portal_program = make_program("sprite.vert", "portal.frag");
-    particle_program = make_program("particle.vert", "particle.frag");
-    return background_program && sprite_program && effect_program && portal_program && particle_program;
-}
-
-static GLuint make_scene_texture() {
-    GLuint texture = 0;
-    glGenTextures(1, &texture);
-    glBindTexture(GL_TEXTURE_2D, texture);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, view_size, view_size, 0,
-                 GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-    return texture;
+    return true;
 }
 
 static bool load_resources() {
     init_quad();
     init_particles();
     glEnable(GL_PROGRAM_POINT_SIZE);
-    if (!load_textures(textures)) return false;
-    scene_texture = make_scene_texture();
-    old_scene_texture = make_scene_texture();
+    if (!load_textures()) return false;
+    scene_texture = make_texture(view_size, view_size, NULL);
+    old_scene_texture = make_texture(view_size, view_size, NULL);
     glGenFramebuffers(1, &scene_framebuffer);
     glBindFramebuffer(GL_FRAMEBUFFER, scene_framebuffer);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
@@ -292,20 +230,24 @@ static void begin_scene_pass() {
     glClear(GL_COLOR_BUFFER_BIT);
 }
 
-void rendering_upload_room(const Room& room) {
+// The room layout is a width x height texture on unit 1, one red byte per cell.
+static void upload_room(const Room& room) {
     if (!room_texture) glGenTextures(1, &room_texture);
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, room_texture);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    set_nearest_clamp();
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, room.width, room.height, 0,
                  GL_RED, GL_UNSIGNED_BYTE, room.cells);
-    room_texture_width = room.width;
-    room_texture_height = room.height;
     glActiveTexture(GL_TEXTURE0);
+}
+
+// Called when a new room starts: scene_framebuffer still holds the last frame of the old one.
+static void remember_old_scene() {
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, scene_framebuffer);
+    glBindTexture(GL_TEXTURE_2D, old_scene_texture);
+    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, view_size, view_size);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
 }
 
 static void draw_background(const State& state) {
@@ -314,7 +256,7 @@ static void draw_background(const State& state) {
                 state.camera.x, state.camera.y);
     glUniform1i(glGetUniformLocation(background_program, "uRoom"), 1);   // texture unit 1
     glUniform2i(glGetUniformLocation(background_program, "uRoomSize"),
-                room_texture_width, room_texture_height);
+                state.room.width, state.room.height);
     glUniform3fv(glGetUniformLocation(background_program, "uFloorColor"), 1, state.palette.floor_color);
     glUniform3fv(glGetUniformLocation(background_program, "uWallColor"), 1, state.palette.wall_color);
     glActiveTexture(GL_TEXTURE1);
@@ -349,13 +291,6 @@ static void draw_food(const State& state) {
     }
 }
 
-static void draw_enemies(const State& state) {
-    for (int i = 0; i < state.enemy_count; ++i) {
-        const Enemy& enemy = state.enemies[i];
-        draw_sprite({textures.enemy, enemy.x, enemy.y, (float)object_size, (float)object_size, 0, false}, state);
-    }
-}
-
 static void draw_character(const State& state) {
     int frame = 0;
     if (state.moving) frame = (int)(state.animation_time * 8.0f) % 10;
@@ -377,40 +312,35 @@ static void draw_portals(const State& state) {
         glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, 0);
     }
 }
+
 static void draw_particles(const State& state) {
     const ParticleStyle& style = state.particle_style;
     glUseProgram(particle_program);
     glUniform2f(glGetUniformLocation(particle_program, "uCamera"),
                 state.camera.x / view_size, state.camera.y / view_size);
-    glUniform3fv(glGetUniformLocation(particle_program, "uColor"), 1, style.color);
+    glUniform3fv(glGetUniformLocation(particle_program, "uTint"), 1, state.palette.wall_color);
+    glUniform1i(glGetUniformLocation(particle_program, "uShape"), style.shape);
     glBindVertexArray(particle_vao);
     glBindBuffer(GL_ARRAY_BUFFER, particle_vbo);
     glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(Particle) * style.count, state.particles);
     glDrawArrays(GL_POINTS, 0, style.count);
 }
 
-static void set_effect_uniforms(const State& state) {
-    float player_x = state.player_x + player_width / 2.0f - state.camera.x;
-    float player_y = state.player_y + player_height / 2.0f - state.camera.y;
-
-    // UV koordinate ekrana imaju Y osu usmerenu nagore.
-    glUniform2f(glGetUniformLocation(effect_program, "uPlayerPosition"),
-                player_x / view_size, 1.0f - player_y / view_size);
-    glUniform1f(glGetUniformLocation(effect_program, "uPickupGlow"),
-                state.pickup_time / pickup_duration);
-  /*
-    int closest = find_closest_food(state);
-    glUniform1i(glGetUniformLocation(effect_program, "uHasFood"), closest != -1);
-    if (closest == -1) return;
-
-
-    float food_x = state.food[closest].x + object_size / 2.0f - state.camera.x;
-    float food_y = state.food[closest].y + object_size / 2.0f - state.camera.y;
-    glUniform2f(glGetUniformLocation(effect_program, "uFoodPosition"),
-                food_x / view_size, 1.0f - food_y / view_size);
-    */
+static void draw_pickup_popup(const State& state) {
+    if (state.pickup_time <= 0.0f) return;
+    float glow = state.pickup_time / pickup_duration;   // 1 -> 0
+    glUseProgram(popup_program);
+    glUniform2f(glGetUniformLocation(popup_program, "uWorld"),
+                state.player_x + player_width / 2.0f - 30.0f,
+                state.player_y - 36.0f - 24.0f * (1.0f - glow));   // floats upward
+    glUniform2f(glGetUniformLocation(popup_program, "uCamera"), state.camera.x, state.camera.y);
+    glUniform2f(glGetUniformLocation(popup_program, "uSize"), 60.0f, 36.0f);
+    glUniform1f(glGetUniformLocation(popup_program, "uAlpha"), glow);
+    glBindVertexArray(quad_vao);
+    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, 0);
 }
 
+// Draws the scene texture to the window, as a centered square.
 static void show_scene(const State& state, int width, int height) {
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     viewport_size = width < height ? width : height;
@@ -421,8 +351,13 @@ static void show_scene(const State& state, int width, int height) {
     glClear(GL_COLOR_BUFFER_BIT);
     glViewport(viewport_x, viewport_y, viewport_size, viewport_size);
     glUseProgram(effect_program);
-    set_effect_uniforms(state);
-    glUniform1i(glGetUniformLocation(effect_program, "uOutcome"), state.outcome);
+    float player_x = state.player_x + player_width / 2.0f - state.camera.x;
+    float player_y = state.player_y + player_height / 2.0f - state.camera.y;
+    // UV koordinate ekrana imaju Y osu usmerenu nagore.
+    glUniform2f(glGetUniformLocation(effect_program, "uPlayerPosition"),
+                player_x / view_size, 1.0f - player_y / view_size);
+    glUniform1f(glGetUniformLocation(effect_program, "uPickupGlow"),
+                state.pickup_time / pickup_duration);
     glUniform1i(glGetUniformLocation(effect_program, "uImage"), 0);
     glUniform1i(glGetUniformLocation(effect_program, "uOldImage"), 1);
     glUniform1f(glGetUniformLocation(effect_program, "uTransition"),
@@ -434,18 +369,12 @@ static void show_scene(const State& state, int width, int height) {
     glBindVertexArray(quad_vao);
     glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, 0);
 }
-static void remember_old_scene() {
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, scene_framebuffer);
-    glBindTexture(GL_TEXTURE_2D, old_scene_texture);
-    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, view_size, view_size);
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
-}
 
 void rendering_draw(const State& state, int width, int height) {
     static unsigned int uploaded_room_version = 0xffffffffu;
     if (state.room_version != uploaded_room_version) {
         remember_old_scene();
-        rendering_upload_room(state.room);
+        upload_room(state.room);
         uploaded_room_version = state.room_version;
     }
     begin_scene_pass();
@@ -454,9 +383,9 @@ void rendering_draw(const State& state, int width, int height) {
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     draw_portals(state);
     draw_food(state);
-    draw_enemies(state);
     draw_character(state);
     draw_particles(state);
+    draw_pickup_popup(state);
     glDisable(GL_BLEND);
     show_scene(state, width, height);
 }
@@ -464,40 +393,42 @@ void rendering_draw(const State& state, int width, int height) {
 void rendering_reload() {
     reload_program(background_program, "fullscreen.vert", "background.frag");
     reload_program(sprite_program, "sprite.vert", "sprite.frag");
-    reload_program(portal_program, "sprite.vert", "portal.frag");
     reload_program(effect_program, "fullscreen.vert", "effect.frag");
+    reload_program(portal_program, "sprite.vert", "portal.frag");
     reload_program(particle_program, "particle.vert", "particle.frag");
+    reload_program(popup_program, "sprite.vert", "popup.frag");
 }
 
 void rendering_cleanup() {
-    glDeleteFramebuffers(1, &scene_framebuffer);
-    glDeleteTextures(1, &scene_texture);
-    glDeleteTextures(1, &room_texture);
-    cleanup_textures(textures);
-    glDeleteProgram(effect_program);
+    glDeleteProgram(background_program);
     glDeleteProgram(sprite_program);
+    glDeleteProgram(effect_program);
     glDeleteProgram(portal_program);
+    glDeleteProgram(particle_program);
+    glDeleteProgram(popup_program);
+    glDeleteTextures(1, &textures.character);
+    glDeleteTextures(1, &textures.food);
+    glDeleteTextures(1, &scene_texture);
+    glDeleteTextures(1, &old_scene_texture);
+    glDeleteTextures(1, &room_texture);
+    glDeleteFramebuffers(1, &scene_framebuffer);
     glDeleteBuffers(1, &particle_vbo);
     glDeleteVertexArrays(1, &particle_vao);
-    glDeleteProgram(particle_program);
-    glDeleteTextures(1, &old_scene_texture);
-    glDeleteProgram(background_program);
-    cleanup_quad();
+    glDeleteBuffers(1, &quad_ebo);
+    glDeleteBuffers(1, &quad_vbo);
+    glDeleteVertexArrays(1, &quad_vao);
 }
 
 bool rendering_save_png(const char* path) {
-    size_t bytes = (size_t)viewport_size * viewport_size * 4;
-    unsigned char* pixels = (unsigned char*)malloc(bytes);
-    if (!pixels) return false;
+    std::vector<unsigned char> pixels((size_t)viewport_size * viewport_size * 4);
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     glReadBuffer(GL_BACK);
     glReadPixels(viewport_x, viewport_y, viewport_size, viewport_size,
-                 GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+                 GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
     stbi_flip_vertically_on_write(1);
     int ok = stbi_write_png(path, viewport_size, viewport_size, 4,
-                            pixels, viewport_size * 4);
+                            pixels.data(), viewport_size * 4);
     stbi_flip_vertically_on_write(0);
-    free(pixels);
     printf("%s: %s\n", ok ? "Sacuvano" : "Ne mogu da sacuvam", path);
     return ok != 0;
 }

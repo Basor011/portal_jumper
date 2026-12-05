@@ -1,35 +1,27 @@
 #pragma once
 
 const int view_size = 512;
-const int player_width = 60;
-const int player_height = 64;
-const int object_size = 32;
-//const int food_count = 5;
-//const int enemy_count = 3;
-const float player_speed = 180.0f;
-const float pickup_duration = 0.8f;
-
 const int cell_size = 64;
 const int max_room = 48;
+
+const int player_width = 60;
+const int player_height = 64;
+const float player_speed = 180.0f;
 const int hitbox_width = 40;
 const int hitbox_height = 40;
 const int hitbox_offset_x = (player_width - hitbox_width) / 2;
 const int hitbox_offset_y = (player_height - hitbox_height) / 2;
 
-
+const int object_size = 32;
 const int max_food = 32;
-const int max_enemies = 8;
-const int max_portals=3;
-const int max_particles=400;
+const int max_portals = 3;
+const int max_particles = 400;
+
+const float pickup_duration = 0.8f;
 const float transition_duration = 0.9f;
-
-
-
 
 const unsigned char WALL = 0;
 const unsigned char FLOOR = 1;
-
-enum Outcome { PLAYING = 0, WON = 1, LOST = -1 };
 
 struct Input {
     bool up, down, left, right;
@@ -46,30 +38,23 @@ struct Food {
 };
 
 struct Portal {
-    float x,y;
-    unsigned int destination; //seed
-};
-
-struct Enemy {
     float x, y;
-    float min_x, max_x;
-    float speed;
-    int direction;
+    unsigned int destination;   // seed room u portalu
 };
 
 struct Particle {
-    float x, y, size, fall_speed;   // x, y in 0..1, y points up
+    float x, y, size, fall_speed;
 };
 
 struct ParticleStyle {
-    float color[3];
     float wind_x;
     int count;
+    int shape;   // 0 circle, 1 square, 2 diamond
 };
 
 struct Room {
-    int width,height;
-    unsigned char cells[max_room*max_room];
+    int width, height;
+    unsigned char cells[max_room * max_room];
 };
 
 struct Palette {
@@ -87,10 +72,7 @@ struct State {
     Room room;
     Food food[max_food];
     int food_count;
-    Enemy enemies[max_enemies];
-    int enemy_count;
     int score;
-    Outcome outcome;
     unsigned int seed;
     float time;
     Portal portals[max_portals];
@@ -102,8 +84,5 @@ struct State {
     float transition_time;
 };
 
-
-
 void initialize_state(State& state);
 void update(State& state, const Input& input, float dt);
-int find_closest_food(const State& state);

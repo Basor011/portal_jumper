@@ -2,46 +2,30 @@
 #include <cmath>
 #include <random>
 
-static void make_test_room(Room& room);
-static void move_player(State& state, const Input& input, float dt);
-static void update_camera(State& state);
-static void add_food(State& state, int cell_x, int cell_y);
-static void add_enemy(State& state, int cell_x, int cell_y, int patrol_cells, float speed);
-static bool is_wall(const Room& room, int cell_x, int cell_y);
-static bool hits_wall(const Room& room, float x, float y);
-static void start_game(State& state, unsigned int seed);
-static unsigned int generate_room(Room& room, unsigned int seed);
-static void populate_room(State& state, unsigned int seed);
-static void load_room(State& state, unsigned int seed);
-static bool check_portals(State& state);
+using Rng = std::mt19937;
 
-
-
-struct Rng {
-    std::mt19937 engine;
-};
-
-static Rng make_rng(unsigned int seed) {
-    Rng rng;
-    rng.engine.seed(seed);
-    return rng;
+static int random_int(Rng& rng, int low, int high) {
+    return low + (int)(rng() % (unsigned int)(high - low + 1));
 }
 
-static unsigned int next_random(Rng& rng) {
-    return rng.engine();      // raw 32-bit output
+static float random_float(Rng& rng) {
+    return (rng() & 0xFFFFFF) / 16777216.0f;
 }
 
-static int random_int(Rng& rng, int low, int high) {      // inclusive range
-    return low + (int)(next_random(rng) % (unsigned int)(high - low + 1));
-}
-
-static float random_float(Rng& rng) {                      // 0.0 up to (not including) 1.0
-    return (next_random(rng) & 0xFFFFFF) / 16777216.0f;
-}
 static float random_float(Rng& rng, float low, float high) {
     return low + (high - low) * random_float(rng);
 }
 
+template <class T>
+static T clamp(T value, T low, T high) {
+    return value < low ? low : (value > high ? high : value);
+}
+
+static float distance_squared(float x1, float y1, float x2, float y2) {
+    float dx = x1 - x2;
+    float dy = y1 - y2;
+    return dx * dx + dy * dy;
+}
 
 static void add_food(State& state, int cell_x, int cell_y) {
     if (state.food_count >= max_food) return;
@@ -50,16 +34,9 @@ static void add_food(State& state, int cell_x, int cell_y) {
                                       cell_y * (float)cell_size + offset, true};
 }
 
-static void add_enemy(State& state, int cell_x, int cell_y, int patrol_cells, float speed) {
-    if (state.enemy_count >= max_enemies) return;
-    float x = cell_x * (float)cell_size + (cell_size - object_size) / 2.0f;
-    float y = cell_y * (float)cell_size + (cell_size - object_size) / 2.0f;
-    state.enemies[state.enemy_count++] = {x, y, x, x + patrol_cells * (float)cell_size, speed, 1};
-}
 static bool is_wall(const Room& room, int cell_x, int cell_y) {
-    // Outside
     if (cell_x < 0 || cell_y < 0 || cell_x >= room.width || cell_y >= room.height)
-        return true;
+        return true;   // outside
     return room.cells[cell_y * room.width + cell_x] == WALL;
 }
 
@@ -84,6 +61,7 @@ static int count_wall_neighbors(const Room& room, int cell_x, int cell_y) {
         }
     return count;
 }
+
 static void smooth_room(Room& room) {
     unsigned char next[max_room * max_room];
     for (int y = 0; y < room.height; y++)
@@ -102,7 +80,7 @@ static void smooth_room(Room& room) {
         }
 }
 
-// Flood fill
+/// Flood fill: walls off every floor region except the biggest one.
 static int keep_largest_region(Room& room) {
     int cell_count = room.width * room.height;
     int region[max_room * max_room];
@@ -145,7 +123,7 @@ static int keep_largest_region(Room& room) {
 }
 
 static bool try_generate_room(Room& room, unsigned int seed) {
-    Rng rng = make_rng(seed);
+    Rng rng(seed);
     room.width = random_int(rng, 14, 40);
     room.height = random_int(rng, 12, 32);
     for (int y = 0; y < room.height; y++)
@@ -156,7 +134,19 @@ static bool try_generate_room(Room& room, unsigned int seed) {
         }
     for (int pass = 0; pass < 4; pass++) smooth_room(room);
     int largest = keep_largest_region(room);
-    return largest >= room.width * room.height * 3 / 10;   // reject mostly-empty rooms
+    return largest >= room.width * room.height * 3 / 10;   // reject mostly empty rooms
+}
+
+static void make_test_room(Room& room) {
+    room.width = 16;
+    room.height = 12;
+    for (int y = 0; y < room.height; y++)
+        for (int x = 0; x < room.width; x++) {
+            bool border = x == 0 || y == 0 || x == room.width - 1 || y == room.height - 1;
+            bool pillar_a = x == 6 && y >= 3 && y <= 7;
+            bool pillar_b = x == 11 && y >= 4 && y <= 9;
+            room.cells[y * room.width + x] = (border || pillar_a || pillar_b) ? WALL : FLOOR;
+        }
 }
 
 static unsigned int generate_room(Room& room, unsigned int seed) {
@@ -165,7 +155,8 @@ static unsigned int generate_room(Room& room, unsigned int seed) {
     make_test_room(room);
     return seed + 100;
 }
-// za jabuke i igraca na pocetku
+
+// za jabuke, portale i igraca na pocetku
 static bool random_free_cell(const Room& room, const unsigned char* taken,
                              Rng& rng, int& cell_x, int& cell_y) {
     for (int attempt = 0; attempt < 1000; attempt++) {
@@ -182,7 +173,7 @@ static bool random_free_cell(const Room& room, const unsigned char* taken,
 }
 
 static void populate_room(State& state, unsigned int seed) {
-    Rng rng = make_rng(seed * 7919u + 13u);
+    Rng rng(seed * 7919u + 13u);
     const Room& room = state.room;
     unsigned char taken[max_room * max_room] = {};
 
@@ -204,10 +195,8 @@ static void populate_room(State& state, unsigned int seed) {
     spread_y[spread_count] = cell_y;
     spread_count++;
 
-    // Bigger rooms get more portals.
-    int portals_wanted = floor_count / 100;
-    if (portals_wanted < 1) portals_wanted = 1;
-    if (portals_wanted > max_portals) portals_wanted = max_portals;
+    // bigger room gets more portals
+    int portals_wanted = clamp(floor_count / 100, 1, max_portals);
     for (int i = 0; i < portals_wanted; i++) {
         // Best-candidate sampling: try 30 random cells, keep the one farthest from
         // everything placed so far.
@@ -232,17 +221,15 @@ static void populate_room(State& state, unsigned int seed) {
         Portal& portal = state.portals[state.portal_count++];
         portal.x = best_x * (float)cell_size;
         portal.y = best_y * (float)cell_size;
-        portal.destination = next_random(rng);
+        portal.destination = rng();
         taken[best_y * room.width + best_x] = 1;
         spread_x[spread_count] = best_x;
         spread_y[spread_count] = best_y;
         spread_count++;
     }
 
-    int wanted = floor_count / 25;
-    if (wanted < 3) wanted = 3;
-    if (wanted > max_food) wanted = max_food;
-    for (int i = 0; i < wanted; i++)
+    int food_wanted = clamp(floor_count / 25, 3, max_food);
+    for (int i = 0; i < food_wanted; i++)
         if (random_free_cell(room, taken, rng, cell_x, cell_y)) {
             add_food(state, cell_x, cell_y);
             taken[cell_y * room.width + cell_x] = 1;
@@ -250,18 +237,80 @@ static void populate_room(State& state, unsigned int seed) {
 }
 
 static void randomize_particles(State& state, unsigned int seed) {
-    Rng rng = make_rng(seed * 104729u + 31u);   // separate stream, rooms stay unchanged
+    Rng rng(seed * 104729u + 31u);
     ParticleStyle& style = state.particle_style;
-    for (int i = 0; i < 3; i++) style.color[i] = random_float(rng, 0.6f, 1.0f);
+
     style.wind_x = random_float(rng, -0.06f, 0.06f);
     style.count = random_int(rng, 100, max_particles);
+    style.shape = random_int(rng, 0, 2);
     for (int i = 0; i < max_particles; i++) {
         Particle& particle = state.particles[i];
         particle.x = random_float(rng);
         particle.y = random_float(rng);
-        particle.size = random_float(rng, 2.0f, 5.0f);
+        particle.size = random_float(rng, 3.0f, 8.0f);
         particle.fall_speed = random_float(rng, 0.04f, 0.10f);
     }
+}
+
+static void randomize_palette(State& state, unsigned int seed) {
+    Rng rng(seed * 15485863u + 17u);
+    for (int i = 0; i < 3; i++) {
+        state.palette.floor_color[i] = random_float(rng, 0.05f, 0.30f);   // dark floor
+        state.palette.wall_color[i] = random_float(rng, 0.25f, 0.65f);    // light walls
+    }
+}
+
+static void update_camera(State& state) {
+    float max_x = (float)(state.room.width * cell_size - view_size);
+    float max_y = (float)(state.room.height * cell_size - view_size);
+    state.camera.x = clamp(state.player_x + player_width / 2.0f - view_size / 2.0f, 0.0f, max_x);
+    state.camera.y = clamp(state.player_y + player_height / 2.0f - view_size / 2.0f, 0.0f, max_y);
+}
+
+static void load_room(State& state, unsigned int seed) {
+    state.seed = generate_room(state.room, seed);
+    state.food_count = 0;
+    state.portal_count = 0;
+    populate_room(state, state.seed);
+    randomize_particles(state, state.seed);
+    randomize_palette(state, state.seed);
+    state.room_version++;
+    update_camera(state);
+}
+
+static void start_game(State& state, unsigned int seed) {
+    unsigned int version = state.room_version;
+    state = {};
+    state.room_version = version;
+    load_room(state, seed);
+}
+
+void initialize_state(State& state) {
+    start_game(state, 1);
+}
+
+static void move_player(State& state, const Input& input, float dt) {
+    float dx = input.right - input.left;
+    float dy = input.down - input.up;
+    state.moving = dx != 0.0f || dy != 0.0f;
+    if (!state.moving) return;
+
+    float length = sqrtf(dx * dx + dy * dy);
+    float step_x = dx / length * player_speed * dt;
+    float step_y = dy / length * player_speed * dt;
+
+    if (!hits_wall(state.room, state.player_x + step_x + hitbox_offset_x,
+                               state.player_y + hitbox_offset_y))
+        state.player_x += step_x;
+    if (!hits_wall(state.room, state.player_x + hitbox_offset_x,
+                               state.player_y + step_y + hitbox_offset_y))
+        state.player_y += step_y;
+
+    state.animation_time += dt;
+    if (dy > 0.0f) state.direction = 0;
+    else if (dy < 0.0f) state.direction = 2;
+    else if (dx < 0.0f) state.direction = 1;
+    else state.direction = 3;
 }
 
 static void update_particles(State& state, float dt) {
@@ -272,106 +321,6 @@ static void update_particles(State& state, float dt) {
         particle.x -= floorf(particle.x);   // wrap to 0..1
         particle.y -= floorf(particle.y);
     }
-}
-
-static void randomize_palette(State& state, unsigned int seed) {
-    Rng rng = make_rng(seed * 15485863u + 17u);   // separate stream again
-    for (int i = 0; i < 3; i++) {
-        state.palette.floor_color[i] = random_float(rng, 0.05f, 0.30f);   // dark floor
-        state.palette.wall_color[i] = random_float(rng, 0.25f, 0.65f);    // lighter walls
-    }
-}
-
-static void load_room(State& state, unsigned int seed) {
-    state.seed = generate_room(state.room, seed);
-    state.food_count = 0;
-    state.portal_count = 0;
-    state.enemy_count = 0;                 // enemies stay switched off
-    populate_room(state, state.seed);
-    randomize_particles(state, state.seed);
-    randomize_palette(state, state.seed);
-    state.room_version++;
-    update_camera(state);
-}
-
-static void start_game(State& state, unsigned int seed) {
-    unsigned int version = state.room_version;   // never reset, so the renderer always notices
-    state = {};
-    state.room_version = version;
-    load_room(state, seed);
-}
-
-void initialize_state(State& state) {
-    start_game(state, 1);
-}
-
-static void make_test_room(Room& room) {
-    room.width = 16;
-    room.height = 12;
-    for (int y = 0; y < room.height; y++)
-        for (int x = 0; x < room.width; x++) {
-            bool border = x == 0 || y == 0 || x == room.width - 1 || y == room.height - 1;
-            bool pillar_a = x == 6 && y >= 3 && y <= 7;
-            bool pillar_b = x == 11 && y >= 4 && y <= 9;
-            room.cells[y * room.width + x] = (border || pillar_a || pillar_b) ? WALL : FLOOR;
-        }
-}
-
-
-static void move_player(State& state, const Input& input, float dt) {
-    float dx = input.right - input.left;
-    float dy = input.down - input.up;
-    state.moving = dx != 0.0f || dy != 0.0f;
-    if (state.moving) {
-        float length = sqrtf(dx * dx + dy * dy);
-        float step_x = dx / length * player_speed * dt;
-        float step_y = dy / length * player_speed * dt;
-
-
-        if (!hits_wall(state.room, state.player_x + step_x + hitbox_offset_x,
-                                   state.player_y + hitbox_offset_y))
-            state.player_x += step_x;
-        if (!hits_wall(state.room, state.player_x + hitbox_offset_x,
-                                   state.player_y + step_y + hitbox_offset_y))
-            state.player_y += step_y;
-
-        state.animation_time += dt;
-        if (dy > 0.0f) state.direction = 0;
-        else if (dy < 0.0f) state.direction = 2;
-        else if (dx < 0.0f) state.direction = 1;
-        else state.direction = 3;
-    }
-}
-
-static void update_camera(State& state) {
-    float room_width = (float)(state.room.width * cell_size);
-    float room_height = (float)(state.room.height * cell_size);
-    state.camera.x = state.player_x + player_width / 2.0f - view_size / 2.0f;
-    state.camera.y = state.player_y + player_height / 2.0f - view_size / 2.0f;
-    if (state.camera.x < 0.0f) state.camera.x = 0.0f;
-    if (state.camera.y < 0.0f) state.camera.y = 0.0f;
-    if (state.camera.x > room_width - view_size) state.camera.x = room_width - view_size;
-    if (state.camera.y > room_height - view_size) state.camera.y = room_height - view_size;
-}
-
-static void update_enemies(State& state, float dt) {
-    for (int i = 0; i < state.enemy_count; i++) {
-        Enemy& enemy = state.enemies[i];
-        enemy.x += enemy.direction * enemy.speed * dt;
-        if (enemy.x > enemy.max_x) {
-            enemy.x = enemy.max_x;
-            enemy.direction = -1;
-        } else if (enemy.x < enemy.min_x) {
-            enemy.x = enemy.min_x;
-            enemy.direction = 1;
-        }
-    }
-}
-
-static float distance_squared(float x1, float y1, float x2, float y2) {
-    float dx = x1 - x2;
-    float dy = y1 - y2;
-    return dx * dx + dy * dy;
 }
 
 static bool check_portals(State& state) {
@@ -391,25 +340,6 @@ static bool check_portals(State& state) {
     return false;
 }
 
-int find_closest_food(const State& state) {
-    float player_x = state.player_x + player_width / 2.0f;
-    float player_y = state.player_y + player_height / 2.0f;
-    int closest = -1;
-    float closest_distance = 0.0f;
-    for (int i = 0; i < state.food_count; i++) {
-        const Food& food = state.food[i];
-        if (!food.active) continue;
-        float food_x = food.x + object_size / 2.0f;
-        float food_y = food.y + object_size / 2.0f;
-        float distance = distance_squared(player_x, player_y, food_x, food_y);
-        if (closest == -1 || distance < closest_distance) {
-            closest = i;
-            closest_distance = distance;
-        }
-    }
-    return closest;
-}
-
 static void collect_food(State& state) {
     float player_x = state.player_x + player_width / 2.0f;
     float player_y = state.player_y + player_height / 2.0f;
@@ -419,28 +349,10 @@ static void collect_food(State& state) {
         if (!food.active) continue;
         float food_x = food.x + object_size / 2.0f;
         float food_y = food.y + object_size / 2.0f;
-        float separation = distance_squared(player_x, player_y, food_x, food_y);
-        if (separation < pickup_radius * pickup_radius) {
+        if (distance_squared(player_x, player_y, food_x, food_y) < pickup_radius * pickup_radius) {
             food.active = false;
             state.score++;
             state.pickup_time = pickup_duration;
-        }
-    }
-
-}
-
-static void check_enemies(State& state) {
-    float player_x = state.player_x + player_width / 2.0f;
-    float player_y = state.player_y + player_height / 2.0f;
-    const float collision_radius = 31.0f;
-    for (int i = 0; i < state.enemy_count; i++) {
-        const Enemy& enemy = state.enemies[i];
-        float enemy_x = enemy.x + object_size / 2.0f;
-        float enemy_y = enemy.y + object_size / 2.0f;
-        float separation = distance_squared(player_x, player_y, enemy_x, enemy_y);
-        if (separation < collision_radius * collision_radius) {
-            state.outcome = LOST;
-            return;
         }
     }
 }
@@ -451,21 +363,16 @@ void update(State& state, const Input& input, float dt) {
         return;
     }
     state.time += dt;
-    state.pickup_time -= dt;
-    if (state.pickup_time < 0.0f) state.pickup_time = 0.0f;
+    state.pickup_time = fmaxf(state.pickup_time - dt, 0.0f);
+    state.transition_time = fmaxf(state.transition_time - dt, 0.0f);
     update_particles(state, dt);
-    state.transition_time -= dt;
-    if (state.transition_time < 0.0f) state.transition_time = 0.0f;
-    if (state.outcome != PLAYING) return;
 
     const float max_step = 1.0f / 120.0f;
-    while (dt > 0.0f && state.outcome == PLAYING) {
+    while (dt > 0.0f) {
         float step = dt < max_step ? dt : max_step;
         move_player(state, input, step);
-        update_enemies(state, step);
         collect_food(state);
-        if (check_portals(state)) break;     // new room loaded, stop this frame's stepping
-        if (state.outcome == PLAYING) check_enemies(state);
+        if (check_portals(state)) break;     // new room loaded
         dt -= step;
     }
     update_camera(state);
