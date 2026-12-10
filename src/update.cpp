@@ -372,7 +372,7 @@ void update(State& state, const Input& input, float dt) {
         float step = dt < max_step ? dt : max_step;
         move_player(state, input, step);
         collect_food(state);
-        if (check_portals(state)) break;     // new room loaded
+        if (check_portals(state)) break;     // new room je loaded
         dt -= step;
     }
     update_camera(state);

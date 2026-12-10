@@ -56,7 +56,7 @@ static bool held(GLFWwindow* window, int key) {
     return glfwGetKey(window, key) == GLFW_PRESS;
 }
 
-// True only on the frame the key goes down; was_down remembers the previous frame.
+
 static bool pressed_once(GLFWwindow* window, int key, bool& was_down) {
     bool down = held(window, key);
     bool pressed = down && !was_down;
@@ -80,7 +80,7 @@ static Input read_input(GLFWwindow* window) {
     return input;
 }
 
-// Refreshes the window title twice a second.
+
 static void show_status(GLFWwindow* window, const State& state, double dt) {
     static double elapsed = 0;
     static int frames = 0;

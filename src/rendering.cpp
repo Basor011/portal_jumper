@@ -139,7 +139,7 @@ static void set_nearest_clamp() {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 }
 
-// pixels may be NULL for an empty texture (the scene textures).
+
 static GLuint make_texture(int width, int height, const unsigned char* pixels) {
     GLuint texture = 0;
     glGenTextures(1, &texture);
@@ -230,7 +230,7 @@ static void begin_scene_pass() {
     glClear(GL_COLOR_BUFFER_BIT);
 }
 
-// The room layout is a width x height texture on unit 1, one red byte per cell.
+
 static void upload_room(const Room& room) {
     if (!room_texture) glGenTextures(1, &room_texture);
     glActiveTexture(GL_TEXTURE1);
@@ -242,7 +242,7 @@ static void upload_room(const Room& room) {
     glActiveTexture(GL_TEXTURE0);
 }
 
-// Called when a new room starts: scene_framebuffer still holds the last frame of the old one.
+
 static void remember_old_scene() {
     glBindFramebuffer(GL_READ_FRAMEBUFFER, scene_framebuffer);
     glBindTexture(GL_TEXTURE_2D, old_scene_texture);
@@ -340,7 +340,7 @@ static void draw_pickup_popup(const State& state) {
     glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, 0);
 }
 
-// Draws the scene texture to the window, as a centered square.
+
 static void show_scene(const State& state, int width, int height) {
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     viewport_size = width < height ? width : height;
@@ -353,7 +353,7 @@ static void show_scene(const State& state, int width, int height) {
     glUseProgram(effect_program);
     float player_x = state.player_x + player_width / 2.0f - state.camera.x;
     float player_y = state.player_y + player_height / 2.0f - state.camera.y;
-    // UV koordinate ekrana imaju Y osu usmerenu nagore.
+    // UV koordinate ekrana imaju Y osu usmerenu nagore
     glUniform2f(glGetUniformLocation(effect_program, "uPlayerPosition"),
                 player_x / view_size, 1.0f - player_y / view_size);
     glUniform1f(glGetUniformLocation(effect_program, "uPickupGlow"),
